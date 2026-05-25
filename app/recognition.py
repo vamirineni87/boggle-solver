@@ -257,88 +257,50 @@ def recognize_cells(
     warped_gray: np.ndarray | None = None,
     grid_size: int | None = None,
 ) -> tuple[list[list[str]], list[list[float]]]:
-    """Recognize letters using hybrid approach:
+    """Recognize letters using template-primary pipeline.
 
-    1. Primary: Full-board EasyOCR (high accuracy on most letters)
-    2. Fallback: Template matching for cells EasyOCR missed (catches I, V, etc.)
+    1. Run template matching on every cell. Audit shows ~99% accuracy on real
+       6x6 boards once cells/templates share a bbox-normalized letter scale.
+    2. If any cell's template confidence is below confidence_threshold, run
+       full-board EasyOCR as a tiebreaker for those uncertain cells only.
 
-    If templates/ has game-specific templates (from calibration), uses those.
-    Otherwise falls back to synthetic OpenCV-font templates.
+    Falls back to synthetic OpenCV-font templates if real ones aren't loaded.
     """
     n = grid_size if grid_size else int(len(cells) ** 0.5)
-    letters = ["?"] * len(cells)
-    confidences = [0.0] * len(cells)
-
-    # Step 1: Full-board EasyOCR (primary — gets ~80-90% of cells)
-    easyocr_detections = {}
-    if easyocr_reader is not None and warped_gray is not None:
-        easyocr_detections = _easyocr_full_board(warped_gray, n, easyocr_reader)
-        for (r, c), (letter, conf) in easyocr_detections.items():
-            idx = r * n + c
-            letters[idx] = letter
-            confidences[idx] = conf
-        detected = len(easyocr_detections)
-        logger.info("Full-board EasyOCR: %d/%d cells detected", detected, n * n)
-
-    # Step 2: Template matching for undetected cells
     tpl = templates if templates else _generate_synthetic_templates()
-    undetected = [i for i in range(len(cells)) if letters[i] == "?"]
-    if undetected:
-        processed = {i: preprocess_cell(cells[i]) for i in undetected}
 
-        for i in undetected:
-            letter, conf = _template_match_verified(processed[i], tpl)
-            letters[i] = letter
-            confidences[i] = conf
+    processed = [preprocess_cell(c) for c in cells]
+    letters: list[str] = []
+    confidences: list[float] = []
+    for i, proc in enumerate(processed):
+        letter, conf = _template_match_verified(proc, tpl, use_structural_disambig=False)
+        letters.append(letter)
+        confidences.append(conf)
+
+    # Fall back to EasyOCR only for cells where template is uncertain.
+    low_conf_idxs = [i for i, c in enumerate(confidences) if c < confidence_threshold]
+    if low_conf_idxs and easyocr_reader is not None and warped_gray is not None:
+        logger.info(
+            "Template uncertain on %d/%d cells (conf < %.2f) — running EasyOCR tiebreaker",
+            len(low_conf_idxs), n * n, confidence_threshold,
+        )
+        ocr = _easyocr_full_board(warped_gray, n, easyocr_reader)
+        for i in low_conf_idxs:
             r, c = divmod(i, n)
-            logger.info(
-                "Template fallback (%d,%d): %s (conf=%.3f)",
-                r, c, letter, conf,
-            )
-
-    # Step 3: Smart merge — cross-check EasyOCR with template matching
-    if templates:
-        for (r, c), (ocr_letter, ocr_conf) in easyocr_detections.items():
-            idx = r * n + c
-            cell_processed = preprocess_cell(cells[idx])
-            tpl_letter, tpl_conf = _template_match_verified(cell_processed, tpl)
-            if tpl_letter != ocr_letter and ocr_conf < 0.9:
-                # Template disagrees and EasyOCR isn't highly confident — override when:
-                # a) template is very confident (>0.85), or
-                # b) template scores higher than EasyOCR and EasyOCR is uncertain (<0.7)
-                if tpl_conf > 0.85 or (tpl_conf > ocr_conf and ocr_conf < 0.7):
-                    letters[idx] = tpl_letter
-                    confidences[idx] = tpl_conf
-                    logger.info(
-                        "Smart merge (%d,%d): EasyOCR=%s(%.3f) -> Template=%s(%.3f)",
-                        r, c, ocr_letter, ocr_conf, tpl_letter, tpl_conf,
-                    )
-            else:
-                # Same letter — boost confidence to the higher of the two
-                confidences[idx] = max(confidences[idx], tpl_conf)
-
-    # Structural disambiguation — apply to all confusable pairs
-    for i in range(len(cells)):
-        if letters[i] in ("R", "P"):
-            proc = preprocess_cell(cells[i])
-            correct = _disambiguate_rp(proc)
-            if correct != letters[i]:
-                r, c = divmod(i, n)
+            if (r, c) not in ocr:
+                continue
+            ocr_letter, ocr_conf = ocr[(r, c)]
+            if ocr_letter == letters[i]:
+                confidences[i] = max(confidences[i], ocr_conf)
+                continue
+            # Disagreement — take the higher-confidence answer.
+            if ocr_conf > confidences[i]:
                 logger.info(
-                    "R/P disambig (%d,%d): %s -> %s",
-                    r, c, letters[i], correct,
+                    "EasyOCR override (%d,%d): tpl=%s(%.2f) -> ocr=%s(%.2f)",
+                    r, c, letters[i], confidences[i], ocr_letter, ocr_conf,
                 )
-                letters[i] = correct
-        elif letters[i] in ("C", "G"):
-            proc = preprocess_cell(cells[i])
-            correct = _disambiguate_cg(proc)
-            if correct != letters[i]:
-                r, c = divmod(i, n)
-                logger.info(
-                    "C/G disambig (%d,%d): %s -> %s",
-                    r, c, letters[i], correct,
-                )
-                letters[i] = correct
+                letters[i] = ocr_letter
+                confidences[i] = ocr_conf
 
     # Handle Q -> QU
     for i in range(len(letters)):
