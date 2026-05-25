@@ -106,42 +106,56 @@ def _find_board_hough(image_bgr: np.ndarray):
 
 
 def _find_board_from_cells(image_bgr: np.ndarray):
-    """Fallback: find individual cell contours and compute their collective bounding box."""
+    """Find individual cell contours and compute their collective bounding box.
+
+    Tuned for Boggle screenshots: cells are dark rounded rectangles. A larger
+    adaptive-threshold block size (31) handles the gradient between the cell
+    fill and the background; no dilation, which previously merged adjacent
+    cells into a single blob.
+    """
     gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
     blurred = cv2.GaussianBlur(gray, (5, 5), 0)
     img_h, img_w = gray.shape
     img_area = img_h * img_w
 
-    # Find cell-like contours (each cell is ~1-4% of image area)
     thresh = cv2.adaptiveThreshold(
         blurred, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
-        cv2.THRESH_BINARY_INV, 11, 2
+        cv2.THRESH_BINARY_INV, 31, 2
     )
-    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
-    dilated = cv2.dilate(thresh, kernel, iterations=2)
-    contours, _ = cv2.findContours(dilated, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
-    # Filter for square-ish contours in the cell size range (1-5% of image)
+    # 4x4 cells are ~5% of image, 6x6 cells ~1.5%. Bound generously.
+    min_area = img_area * 0.003
+    max_area = img_area * 0.08
+
     cell_rects = []
     for cnt in contours:
         area = cv2.contourArea(cnt)
-        if img_area * 0.008 < area < img_area * 0.06:
+        if min_area < area < max_area:
             x, y, w, h = cv2.boundingRect(cnt)
             aspect = w / h if h > 0 else 0
             if 0.6 < aspect < 1.6:
                 cell_rects.append((x, y, x + w, y + h))
 
-    # Need at least 16 cell-like contours to be a valid grid
     if len(cell_rects) < 12:
         return None
 
-    # Compute collective bounding box with small padding
+    # Cluster cells by area to reject outliers (icons, banner glyphs caught
+    # by the size filter): keep only cells whose area is close to the median.
+    rect_areas = sorted((r[2] - r[0]) * (r[3] - r[1]) for r in cell_rects)
+    median_area = rect_areas[len(rect_areas) // 2]
+    cell_rects = [
+        r for r in cell_rects
+        if 0.5 * median_area <= (r[2] - r[0]) * (r[3] - r[1]) <= 2.0 * median_area
+    ]
+    if len(cell_rects) < 12:
+        return None
+
     min_x = min(r[0] for r in cell_rects)
     min_y = min(r[1] for r in cell_rects)
     max_x = max(r[2] for r in cell_rects)
     max_y = max(r[3] for r in cell_rects)
 
-    # Small padding to include cell edges
     pad = int(min(max_x - min_x, max_y - min_y) * 0.02)
     min_x = max(0, min_x - pad)
     min_y = max(0, min_y - pad)
@@ -164,12 +178,15 @@ def detect_board_and_warp(image_bgr: np.ndarray, warp_size: int = 600):
     """Detect the Boggle board and return a perspective-warped square grayscale image."""
     debug_info = {}
 
-    corners = _find_board_contour(image_bgr)
-    debug_info["method"] = "contour"
+    # Cell-grouping first: most Boggle-specific, immune to attached UI elements
+    # like the "Minimum N characters!" banner that breaks single-contour
+    # detection by making the board+banner one irregular shape.
+    corners = _find_board_from_cells(image_bgr)
+    debug_info["method"] = "cell_grouping"
 
     if corners is None:
-        corners = _find_board_from_cells(image_bgr)
-        debug_info["method"] = "cell_grouping"
+        corners = _find_board_contour(image_bgr)
+        debug_info["method"] = "contour"
 
     if corners is None:
         corners = _find_board_hough(image_bgr)

@@ -69,6 +69,8 @@ def main():
                 for c in range(grid_size):
                     if board[r][c] != old_board[r][c]:
                         diffs.append((r, c, old_board[r][c], board[r][c]))
+        elif old_grid != grid_size:
+            diffs = "GRID_CHANGED"
         else:
             diffs = None
 
@@ -77,16 +79,19 @@ def main():
         min_conf = min(flat_conf, key=lambda x: x[3])
         unrecognized = sum(1 for row in board for cell in row if cell == "?")
 
+        grid_change = "" if old_grid == grid_size else f"  [old said {old_grid}x{old_grid}]"
         print(f"[{ts}] {grid_size}x{grid_size}  new={elapsed_ms:.0f}ms  old={old_ms or '?':>5}ms",
-              f"unrecognized={unrecognized}  min_conf=({min_conf[0]},{min_conf[1]}){min_conf[2]}@{min_conf[3]:.2f}")
+              f"unrecognized={unrecognized}  min_conf=({min_conf[0]},{min_conf[1]}){min_conf[2]}@{min_conf[3]:.2f}{grid_change}")
         for r in range(grid_size):
             new_row = " ".join(f"{x:>2}" for x in board[r])
-            old_row = " ".join(f"{x:>2}" for x in old_board[r]) if old_board else ""
-            mark = " "
-            if old_board and old_board[r] != board[r]:
-                mark = "*"
+            if old_board and old_grid == grid_size:
+                old_row = " ".join(f"{x:>2}" for x in old_board[r])
+                mark = "*" if old_board[r] != board[r] else " "
+            else:
+                old_row = ""
+                mark = " "
             print(f"  {mark} NEW: {new_row}    OLD: {old_row}")
-        if diffs:
+        if isinstance(diffs, list) and diffs:
             print(f"  Cell diffs (old -> new):")
             for r, c, ol, nl in diffs:
                 ol_conf = old["confidences"][r][c] if old else 0
@@ -95,14 +100,20 @@ def main():
         print()
         summary.append({
             "ts": ts, "grid_size": grid_size, "elapsed_ms": elapsed_ms,
-            "old_ms": old_ms, "diffs": len(diffs) if diffs is not None else None,
+            "old_ms": old_ms,
+            "diffs": len(diffs) if isinstance(diffs, list) else diffs,
             "unrecognized": unrecognized,
         })
 
     print("=" * 64)
     print(f"{'timestamp':>16}  grid  new_ms  old_ms  changed  unrec")
     for s in summary:
-        diffs_str = f"{s['diffs']:>3}" if s['diffs'] is not None else "  ?"
+        if s['diffs'] is None:
+            diffs_str = "  ?"
+        elif isinstance(s['diffs'], str):
+            diffs_str = s['diffs']
+        else:
+            diffs_str = f"{s['diffs']:>3}"
         old_ms_str = f"{s['old_ms']:>6.0f}" if s['old_ms'] else "     ?"
         print(f"{s['ts']:>16}  {s['grid_size']}x{s['grid_size']}  "
               f"{s['elapsed_ms']:6.0f}  {old_ms_str}  {diffs_str}  {s['unrecognized']:>3}")
