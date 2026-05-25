@@ -17,7 +17,10 @@ class Settings:
     MAX_RESULTS: int = 50
 
     CELL_INSET: float = 0.15
-    OCR_CONFIDENCE_THRESHOLD: float = 0.75
+    # Template confidence below this triggers EasyOCR tiebreaker. Audit on real
+    # 6x6 boards: agreement-cell conf p10=0.89, disagreement-cell conf p75=0.87.
+    # 0.50 leaves a clear margin so good cells skip the ~3.5s EasyOCR pass.
+    OCR_CONFIDENCE_THRESHOLD: float = 0.50
 
     MAX_UPLOAD_BYTES: int = 5_000_000
     COMMON_WORDS_ONLY: bool = True

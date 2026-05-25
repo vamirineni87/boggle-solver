@@ -1,6 +1,9 @@
 import cv2
 import numpy as np
 
+# CLAHE is stateless across apply() calls; reuse one instance.
+_CLAHE = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4))
+
 
 def split_cells(board_gray: np.ndarray, grid_size: int, inset: float = 0.15) -> list[np.ndarray]:
     """Split a warped square board image into individual cell images."""
@@ -33,10 +36,7 @@ def preprocess_cell(cell_gray: np.ndarray, target_size: int = 64) -> np.ndarray:
     when cell letters are larger than template letters.
     """
     resized = cv2.resize(cell_gray, (target_size, target_size), interpolation=cv2.INTER_LINEAR)
-
-    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4))
-    enhanced = clahe.apply(resized)
-
+    enhanced = _CLAHE.apply(resized)
     _, binary = cv2.threshold(enhanced, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     if np.mean(binary) < 128:
         binary = cv2.bitwise_not(binary)

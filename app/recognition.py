@@ -272,7 +272,13 @@ def recognize_cells(
     processed = [preprocess_cell(c) for c in cells]
     letters: list[str] = []
     confidences: list[float] = []
-    for i, proc in enumerate(processed):
+    for proc in processed:
+        # Empty/glare cells: very few dark pixels means the cell has no real
+        # letter. Skip template matching to avoid confident-wrong matches.
+        if np.count_nonzero(proc < 128) < 20:
+            letters.append("?")
+            confidences.append(0.0)
+            continue
         letter, conf = _template_match_verified(proc, tpl, use_structural_disambig=False)
         letters.append(letter)
         confidences.append(conf)
@@ -290,11 +296,13 @@ def recognize_cells(
             if (r, c) not in ocr:
                 continue
             ocr_letter, ocr_conf = ocr[(r, c)]
+            # Template and EasyOCR confidence scales aren't comparable (one is
+            # cross-correlation, the other a softmax probability). Only let
+            # EasyOCR override when template is genuinely uncertain AND
+            # EasyOCR has a strong opinion. On agreement, keep template's conf.
             if ocr_letter == letters[i]:
-                confidences[i] = max(confidences[i], ocr_conf)
                 continue
-            # Disagreement — take the higher-confidence answer.
-            if ocr_conf > confidences[i]:
+            if confidences[i] < 0.50 and ocr_conf > 0.80:
                 logger.info(
                     "EasyOCR override (%d,%d): tpl=%s(%.2f) -> ocr=%s(%.2f)",
                     r, c, letters[i], confidences[i], ocr_letter, ocr_conf,
