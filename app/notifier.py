@@ -39,6 +39,8 @@ async def send_notification(
         counts = " | ".join(f"{l}L:{len(g)}" for l, g in sorted(by_length.items()) if l >= min_len)
         body = ",".join(selected) + "\n\n" + counts
 
+        logger.info("ntfy words (%d): %s", len(selected), "|".join(selected))
+
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.post(
                 f"{ntfy_url}/{topic}",
