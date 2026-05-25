@@ -4,7 +4,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from app.cell_extract import preprocess_cell
+from app.cell_extract import preprocess_cell, normalize_letter_bbox
 
 logger = logging.getLogger("boggle")
 
@@ -36,7 +36,9 @@ def load_templates(templates_dir: str) -> dict[str, np.ndarray] | None:
                 _, tpl = cv2.threshold(tpl, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
                 if np.mean(tpl) < 128:
                     tpl = cv2.bitwise_not(tpl)
-                templates[letter] = tpl
+                # Apply same bbox normalization as preprocess_cell so cells and
+                # templates share the same letter-to-frame ratio.
+                templates[letter] = normalize_letter_bbox(tpl, 64)
 
     return templates if templates else None
 
@@ -122,10 +124,17 @@ def _disambiguate_rp(cell_processed: np.ndarray) -> str:
     return "R" if ratio > 0.08 else "P"
 
 
-def _template_match_verified(cell_processed: np.ndarray, templates: dict[str, np.ndarray]) -> tuple[str, float]:
+def _template_match_verified(
+    cell_processed: np.ndarray,
+    templates: dict[str, np.ndarray],
+    use_structural_disambig: bool = True,
+) -> tuple[str, float]:
     """Template match with structural verification.
 
-    Applies hole-count verification and R/P structural disambiguation.
+    Applies hole-count verification and (optionally) R/P + C/G structural
+    disambiguation. The disambiguators are tuned for un-normalized cells; pass
+    use_structural_disambig=False when working with bbox-normalized inputs to
+    let raw matching decide.
     """
     # Get all scores sorted
     scores = []
@@ -144,17 +153,17 @@ def _template_match_verified(cell_processed: np.ndarray, templates: dict[str, np
         expected_holes = TEMPLATE_HOLES.get(letter, 0)
         # Allow ±1 tolerance since hole detection isn't perfectly reliable
         if abs(cell_holes - expected_holes) <= 1:
-            # Structural disambiguation for confusable pairs
-            if letter in ("R", "P"):
-                correct = _disambiguate_rp(cell_processed)
-                if correct != letter:
-                    correct_score = next((s for l, s in scores if l == correct), score)
-                    return correct, float(correct_score)
-            if letter in ("C", "G"):
-                correct = _disambiguate_cg(cell_processed)
-                if correct != letter:
-                    correct_score = next((s for l, s in scores if l == correct), score)
-                    return correct, float(correct_score)
+            if use_structural_disambig:
+                if letter in ("R", "P"):
+                    correct = _disambiguate_rp(cell_processed)
+                    if correct != letter:
+                        correct_score = next((s for l, s in scores if l == correct), score)
+                        return correct, float(correct_score)
+                if letter in ("C", "G"):
+                    correct = _disambiguate_cg(cell_processed)
+                    if correct != letter:
+                        correct_score = next((s for l, s in scores if l == correct), score)
+                        return correct, float(correct_score)
             return letter, float(score)
 
     # If nothing matches with compatible holes, return top match anyway

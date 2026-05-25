@@ -3,6 +3,7 @@ __pycache__/
 .pytest_cache/
 .claude/
 debug/
+debug_audit/
 calibration_output/
 data/
 *.egg-info/

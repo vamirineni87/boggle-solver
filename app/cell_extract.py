@@ -24,23 +24,52 @@ def split_cells(board_gray: np.ndarray, grid_size: int, inset: float = 0.15) -> 
 
 
 def preprocess_cell(cell_gray: np.ndarray, target_size: int = 64) -> np.ndarray:
-    """Preprocess a cell image for OCR: resize, CLAHE, binarize."""
-    # Resize
+    """Preprocess a cell for template matching: CLAHE, binarize, bbox-normalize.
+
+    The bbox-normalize step crops to the letter's tight bounding box, pads to a
+    square preserving aspect ratio, then resizes to target_size. This makes
+    template matching invariant to how much of the cell the letter occupies,
+    which would otherwise let narrow templates (I) win against wider ones (T)
+    when cell letters are larger than template letters.
+    """
     resized = cv2.resize(cell_gray, (target_size, target_size), interpolation=cv2.INTER_LINEAR)
 
-    # CLAHE contrast enhancement
     clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4))
     enhanced = clahe.apply(resized)
 
-    # Otsu binarization
     _, binary = cv2.threshold(enhanced, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-
-    # Ensure letter is dark on light background (most common)
-    # If more than half the pixels are dark, invert
     if np.mean(binary) < 128:
         binary = cv2.bitwise_not(binary)
 
-    return binary
+    return normalize_letter_bbox(binary, target_size)
+
+
+def normalize_letter_bbox(binary_img: np.ndarray, target_size: int = 64, padding: int = 2) -> np.ndarray:
+    """Crop a binary image to the letter's bounding box, pad to square, resize.
+
+    Input: binary image with dark letter on white background.
+    Output: target_size x target_size image where the letter fills a consistent
+    fraction of the frame, aspect ratio preserved (narrow I stays narrow).
+    """
+    ys, xs = np.where(binary_img < 128)
+    if len(ys) == 0:
+        return cv2.resize(binary_img, (target_size, target_size), interpolation=cv2.INTER_AREA)
+
+    h, w = binary_img.shape
+    y0 = max(0, int(ys.min()) - padding)
+    y1 = min(h, int(ys.max()) + 1 + padding)
+    x0 = max(0, int(xs.min()) - padding)
+    x1 = min(w, int(xs.max()) + 1 + padding)
+
+    cropped = binary_img[y0:y1, x0:x1]
+    ch, cw = cropped.shape
+    side = max(ch, cw)
+    square = np.full((side, side), 255, dtype=np.uint8)
+    pad_y = (side - ch) // 2
+    pad_x = (side - cw) // 2
+    square[pad_y:pad_y + ch, pad_x:pad_x + cw] = cropped
+
+    return cv2.resize(square, (target_size, target_size), interpolation=cv2.INTER_AREA)
 
 
 def make_cell_montage(cells: list[np.ndarray], grid_size: int, cell_display_size: int = 80) -> np.ndarray:
