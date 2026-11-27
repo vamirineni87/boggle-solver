@@ -56,3 +56,24 @@ def test_template_match_synthetic():
     letter, conf = _template_match(test_cell, templates)
     assert letter == "A"
     assert conf > 0.5
+
+
+def test_not_board_rejects_mostly_unmatched():
+    from app.recognition import is_probably_not_board
+    # Home-screen screenshot from debug/20261126_204635: 13/16 cells < 0.5
+    confs = [[0.31, 0.82, 0.14, 0.21], [0.1, 1.0, 0.24, 0.2],
+             [0.11, 0.25, 0.13, 0.81], [0.05, 0.13, 0.27, -0.04]]
+    assert is_probably_not_board(confs, 0.50)
+
+
+def test_not_board_accepts_real_board_with_one_weak_cell():
+    from app.recognition import is_probably_not_board
+    confs = [[0.95] * 6 for _ in range(6)]
+    confs[2][3] = 0.30
+    assert not is_probably_not_board(confs, 0.50)
+
+
+def test_not_board_flat_list_and_empty():
+    from app.recognition import is_probably_not_board
+    assert not is_probably_not_board([0.9] * 16, 0.50)
+    assert is_probably_not_board([], 0.50)

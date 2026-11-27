@@ -249,6 +249,24 @@ def _clean_ocr_text(text: str) -> str:
     return alpha[0]
 
 
+# Real boards have at most ~1 low-confidence cell; a non-board screenshot
+# (e.g. home screen) leaves most cells unmatched. Above this fraction we
+# treat the image as "not a board".
+NOT_BOARD_LOW_CONF_FRACTION = 0.5
+
+
+def is_probably_not_board(confidences, confidence_threshold: float = 0.50) -> bool:
+    """True if more than NOT_BOARD_LOW_CONF_FRACTION of cells are below threshold.
+
+    Accepts a flat list or a 2D list of per-cell confidences.
+    """
+    flat = [c for row in confidences for c in (row if isinstance(row, list) else [row])]
+    if not flat:
+        return True
+    low = sum(1 for c in flat if c < confidence_threshold)
+    return low / len(flat) > NOT_BOARD_LOW_CONF_FRACTION
+
+
 def recognize_cells(
     cells: list[np.ndarray],
     templates: dict[str, np.ndarray] | None,
@@ -285,7 +303,14 @@ def recognize_cells(
 
     # Fall back to EasyOCR only for cells where template is uncertain.
     low_conf_idxs = [i for i, c in enumerate(confidences) if c < confidence_threshold]
-    if low_conf_idxs and easyocr_reader is not None and warped_gray is not None:
+    if is_probably_not_board(confidences, confidence_threshold):
+        # Most cells failed to match any letter: this isn't a board (wrong
+        # screenshot). EasyOCR can't rescue it, so skip the multi-second pass.
+        logger.info(
+            "Template uncertain on %d/%d cells — likely not a board, skipping EasyOCR",
+            len(low_conf_idxs), n * n,
+        )
+    elif low_conf_idxs and easyocr_reader is not None and warped_gray is not None:
         logger.info(
             "Template uncertain on %d/%d cells (conf < %.2f) — running EasyOCR tiebreaker",
             len(low_conf_idxs), n * n, confidence_threshold,
