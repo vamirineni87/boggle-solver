@@ -59,7 +59,7 @@ def create_app() -> FastAPI:
         from app.metrics import StageTimer
         from app.board_detect import detect_board_and_warp, infer_grid_size
         from app.cell_extract import split_cells
-        from app.recognition import recognize_cells
+        from app.recognition import recognize_cells, is_probably_not_board
         from app.solver import solve as solve_board
         from app.notifier import send_notification
 
@@ -112,6 +112,20 @@ def create_app() -> FastAPI:
         # Log detected board for debugging
         board_str = " / ".join(" ".join(row) for row in board)
         logger.info("Board %dx%d: %s", grid_size, grid_size, board_str)
+
+        if is_probably_not_board(confidences, settings.OCR_CONFIDENCE_THRESHOLD):
+            logger.warning("Rejecting image: most cells unrecognized — not a Boggle board")
+            _save_debug_artifacts(image, warped, cells, board, confidences, [], timer, grid_size,
+                                  {**debug_info, "rejected": "not_a_board"})
+            return JSONResponse({
+                "error": "not_a_board",
+                "detail": "Could not recognize a Boggle board in this image.",
+                "grid_size": grid_size,
+                "board": board,
+                "processing_time": timer.total_ms,
+                "stage_timings": timer.summary(),
+                "cell_confidences": confidences,
+            }, status_code=422)
 
         with timer.stage("solve"):
             all_words, word_positions = solve_board(board, grid_size, _trie, 0)
@@ -340,11 +354,13 @@ def _save_debug_artifacts(image, warped, cells, board, confidences, words, timer
     debug_dir.mkdir(exist_ok=True)
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
 
-    cv2.imwrite(str(debug_dir / f"{ts}_orig.png"), image)
-    cv2.imwrite(str(debug_dir / f"{ts}_warp.png"), warped)
-
-    montage = make_cell_montage(cells, grid_size)
-    cv2.imwrite(str(debug_dir / f"{ts}_cells.png"), montage)
+    # result.json is small and always written so per-request metrics keep
+    # accumulating; the images (~1-3 MB per request) only when DEBUG is on.
+    if _s.DEBUG:
+        cv2.imwrite(str(debug_dir / f"{ts}_orig.png"), image)
+        cv2.imwrite(str(debug_dir / f"{ts}_warp.png"), warped)
+        montage = make_cell_montage(cells, grid_size)
+        cv2.imwrite(str(debug_dir / f"{ts}_cells.png"), montage)
 
     result = {
         "timestamp": ts,
@@ -352,6 +368,8 @@ def _save_debug_artifacts(image, warped, cells, board, confidences, words, timer
         "board": board,
         "confidences": confidences,
         "detection_method": debug_info.get("method"),
+        "rejected": debug_info.get("rejected"),
+        "images_saved": _s.DEBUG,
         "word_count": len(words),
         "words": words,
         "timings": timer.summary(),
@@ -360,7 +378,7 @@ def _save_debug_artifacts(image, warped, cells, board, confidences, words, timer
     with open(debug_dir / f"{ts}_result.json", "w") as f:
         json.dump(result, f, indent=2)
 
-    logger.info("Saved debug artifacts to debug/%s_*", ts)
+    logger.info("Saved debug %s to debug/%s_*", "artifacts" if _s.DEBUG else "result.json", ts)
 
 
 app = create_app()

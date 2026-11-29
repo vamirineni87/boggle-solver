@@ -1,10 +1,18 @@
-fastapi
-uvicorn[standard]
-httpx
-python-multipart
-pillow
-numpy
-opencv-python-headless
-easyocr
-scikit-learn
-pytest
+# Python 3.13 (scikit-image, needed by easyocr, has no 3.15 wheel yet).
+# Install into the uv venv:
+#   uv venv E:\venvs\boggle --python 3.13
+#   uv pip install --python E:\venvs\boggle\Scripts\python.exe -r requirements.txt
+--extra-index-url https://download.pytorch.org/whl/cu130
+torch==2.14.1+cu130
+torchvision==0.29.1+cu130
+fastapi==0.165.0
+uvicorn[standard]==0.55.0
+httpx==0.29.0
+python-multipart==0.0.34
+pillow==13.0.0
+numpy==2.5.4
+opencv-python-headless==5.1.0.95
+easyocr==1.7.2
+scikit-image==0.26.0
+scikit-learn==1.9.1
+pytest==9.2.0

@@ -9,27 +9,29 @@ iPhone Screenshot
   → iOS Shortcut (POST to server)
     → Auto-detect board region (contour detection + perspective warp)
       → Infer grid size (4x4 / 5x5 / 6x6)
-        → Hybrid OCR (full-board EasyOCR + template matching + smart merge)
+        → Letter recognition (template matching; EasyOCR tiebreaker for uncertain cells)
           → Solve via Trie + DFS
             → Push notification (ntfy.sh)
 ```
 
 ## Prerequisites
 
-- **Python 3.10+**
-- **pip** (included with Python)
+- **Python 3.13**: easyocr needs scikit-image, which has no Python 3.15 wheel yet
+- **[uv](https://docs.astral.sh/uv/)**: creates the venv and can download Python 3.13 itself
 
 No system-level OCR install needed — EasyOCR is pure Python.
 
 ## Installation
 
 ```bash
-# Clone / download the project
 cd boggle
 
-# Install dependencies
-pip install -r requirements.txt
+# Create a project venv on Python 3.13 and install pinned dependencies (CUDA torch build)
+uv venv E:\venvs\boggle --python 3.13
+uv pip install --python E:\venvs\boggle\Scripts\python.exe -r requirements.txt
 ```
+
+Run the commands below with the venv active (`E:\venvs\boggle\Scripts\activate`), or use `run.bat`, which calls the venv's Python directly.
 
 On the first run, EasyOCR will download its English model (~100 MB). This is cached for future use.
 
@@ -38,7 +40,9 @@ On the first run, EasyOCR will download its English model (~100 MB). This is cac
 ### 1. Start the server
 
 ```bash
-uvicorn app.server:app --host 0.0.0.0 --port 10001
+run.bat
+# or, with the venv active:
+python -m uvicorn app.server:app --host 0.0.0.0 --port 10001
 ```
 
 The server loads the dictionary (~137k words) and EasyOCR model at startup. This takes a few seconds.
@@ -56,8 +60,8 @@ Response:
   "board": [["C","A","T","S"], ["R","E","P","O"], ["B","O","N","E"], ["D","I","G","S"]],
   "words": ["BONES", "OPENS", "PONES", "..."],
   "word_count": 42,
-  "processing_time": 2800.5,
-  "stage_timings": {"decode": 15.2, "board_detect": 180.3, "...": "..."},
+  "processing_time": 445.1,
+  "stage_timings": {"decode": 52.8, "board_detect": 62.4, "grid_infer": 1.7, "cell_split": 0.1, "recognize": 113.5, "solve": 6.3, "total": 445.1},
   "cell_confidences": [[0.95, 0.88, ...], ...]
 }
 ```
@@ -197,7 +201,22 @@ The calibration tool will:
 - Print OCR results per cell with confidence scores
 - Optionally save templates to `templates/letters/`
 
-Run `--save-templates` once with a clean screenshot where you know all the letters. This populates the template cache for accurate recognition.
+Run `--save-templates` once with a clean screenshot where you know all the letters. This populates the template cache for accurate recognition. The repo already ships 26 game-font templates (A–Z, with `QU.png`).
+
+### Diagnostic scripts
+
+All read from `debug/` captures:
+
+| Script | Purpose |
+|--------|---------|
+| `python -m scripts.audit_recognition` | Re-run template matching on every capture and compare to the served board |
+| `python -m scripts.replay_last 10` | Replay the latest N captures through the current pipeline and diff |
+| `python -m scripts.e2e_check <img>` | Run the full pipeline on one image, print board + timings |
+| `python -m scripts.diagnose_detection <img>` | Explain why board detection fails |
+| `python -m scripts.diagnose_cell <ts> <row> <col>` | Score one cell against every template |
+| `python -m scripts.check_disagreements` | List cells where EasyOCR and templates disagree |
+| `python -m scripts.sample_confusion T I [N]` | Dump sample cells for a confusion pair |
+| `python -m scripts.check_spur` | G-spur ratio check for G/O/C |
 
 ## API Reference
 
@@ -218,32 +237,44 @@ Main endpoint. Accepts a screenshot as multipart form upload or raw image body.
 | `word_count` | int | Number of words returned |
 | `processing_time` | float | Total time in milliseconds |
 | `stage_timings` | object | Per-stage breakdown (ms) |
-| `cell_confidences` | float[][] | OCR confidence per cell (0-1) |
+| `cell_confidences` | float[][] | Template-match score per cell (or EasyOCR confidence if it overrode the cell) |
 
 **Errors**:
 - `400` — Not an image file, couldn't decode, or empty body
 - `413` — File too large (max 5 MB)
+- `422` — `{"error": "not_a_board", ...}`: more than half the cells matched no letter (e.g. home screen, or the board was mid-animation). No notification is sent.
 
 ### `POST /debug/cells`
 Debug endpoint. Returns a PNG montage image of all extracted cells.
 
-**Request**: Same as `/solve`
+**Request**: multipart form with field `file` (raw body not supported here)
 **Response**: `image/png`
+
+### `GET /api/settings`
+Returns `{"settings": {...}, "field_types": {...}}` for the live-editable fields.
+
+### `POST /api/settings`
+JSON body with any subset of editable fields, e.g. `{"NOTIFY_WORDS_PER_GROUP": 10}`. Returns `{"updated": {...}}`, or `400` with `{"errors": {...}}`. Changes live in memory only and reset on restart. Changing `COMMON_WORDS_ONLY` or `MIN_WORD_LENGTH` rebuilds the dictionary trie.
+
+### `GET /settings`
+Mobile-friendly settings page (open `http://<your-pc-ip>:10001/settings` on your phone).
 
 ## Configuration
 
-All settings can be overridden via environment variables:
+All settings can be overridden via environment variables. ★ = also editable live via `/api/settings` / `/settings`.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `NTFY_TOPIC` | `boggle-solver` | ntfy.sh topic for push notifications |
+| `NTFY_TOPIC` ★ | `boggle-solver` | ntfy.sh topic for push notifications |
 | `NTFY_URL` | `https://ntfy.sh` | ntfy.sh server URL |
-| `MIN_WORD_LENGTH` | `3` | Minimum word length to find |
-| `MAX_RESULTS` | `50` | Maximum words in JSON response |
+| `MIN_WORD_LENGTH` ★ | `3` | Minimum word length to find |
+| `MAX_RESULTS` ★ | `50` | Maximum words in JSON response |
+| `COMMON_WORDS_ONLY` ★ | `true` | Use `dictionary_common.txt` (~23k words) instead of full TWL06 |
+| `NOTIFY_WORDS_PER_GROUP` ★ | `20` | Words per length group in the push notification |
+| `OCR_CONFIDENCE_THRESHOLD` ★ | `0.50` | Template score below this triggers the EasyOCR tiebreaker |
+| `DEBUG` ★ | `false` | Also save screenshot/warp/cell images per request (see Debug Mode) |
 | `CELL_INSET` | `0.15` | Fraction cropped from cell edges (avoids grid lines) |
-| `OCR_CONFIDENCE_THRESHOLD` | `0.75` | Confidence threshold for OCR |
 | `MAX_UPLOAD_BYTES` | `5000000` | Maximum upload file size |
-| `DEBUG` | `false` | Save debug artifacts per request |
 | `TORCH_NUM_THREADS` | `4` | CPU threads for EasyOCR inference |
 | `WARP_SIZE` | `400` | Board warp resolution in pixels |
 | `PORT` | `10001` | Server port |
@@ -255,15 +286,17 @@ set DEBUG=true && uvicorn app.server:app --host 0.0.0.0 --port 10001
 
 ## Debug Mode
 
-Set `DEBUG=true` to save per-request artifacts:
+Every `/solve` request writes a small `result.json`, so per-request metrics always accumulate. Set `DEBUG=true` (env var, or toggle on the `/settings` page) to also save the images:
 
 ```
 debug/
-  req_<timestamp>_orig.jpg      Original screenshot
-  req_<timestamp>_warp.png      Perspective-warped board
-  req_<timestamp>_cells.png     Cell extraction montage
-  req_<timestamp>_result.json   Board, words, and timing data
+  <YYYYMMDD_HHMMSS>_result.json   Always: board, confidences, detection method, rejection reason, words, stage timings
+  <YYYYMMDD_HHMMSS>_orig.png      DEBUG only: original screenshot
+  <YYYYMMDD_HHMMSS>_warp.png      DEBUG only: perspective-warped board
+  <YYYYMMDD_HHMMSS>_cells.png     DEBUG only: cell extraction montage
 ```
+
+The image-based diagnostic scripts need `DEBUG=true` captures. `debug/` is gitignored.
 
 Use the `/debug/cells` endpoint for quick visual verification without enabling full debug mode.
 
@@ -286,22 +319,37 @@ New-NetFirewallRule -DisplayName "Boggle Solver" -Direction Inbound -Protocol TC
 
 ## How the Solver Works
 
-1. **Board Detection**: OpenCV finds the largest square-ish contour in the screenshot, applies perspective warp to get a clean square. Falls back to cell-grouping (for boards without outer border), Hough line detection, then center crop.
+1. **Board Detection**: Tries four methods in order: **cell-grouping** (clusters the individual letter tiles; immune to the "Minimum N characters!" banner attached to 6x6 boards), then **largest square contour**, then **Hough lines**, then a **center crop**. The board is then perspective-warped to a 400×400 square. If more than half the cells then match no letter, the image is rejected as "not a board" (422) before the slow EasyOCR pass.
 
 2. **Grid Size Inference**: Otsu threshold + contour counting on the warped board image. Cell-like contours are counted and mapped to the nearest grid size (16→4x4, 25→5x5, 36→6x6).
 
-3. **Cell Extraction**: The warped square is divided into an NxN grid. Each cell is cropped with a 15% inset (to avoid grid line artifacts), resized to 64x64, contrast-enhanced (CLAHE), and binarized (Otsu).
+3. **Cell Extraction**: The warped square is divided into an NxN grid. Each cell is cropped with a 15% inset (to avoid grid lines), resized to 64×64, contrast-enhanced (CLAHE), binarized (Otsu), and then **bbox-normalized**: cropped to the letter, padded square and resized, so cells and templates share the same letter scale.
 
-4. **Hybrid OCR**:
-   - **Primary**: Full-board EasyOCR on the inverted warped image. Detects ~85-90% of cells with high accuracy.
-   - **Fallback**: Template matching (with hole-count verification) for cells EasyOCR missed. Catches thin letters like I, V that EasyOCR's text detector skips.
-   - **Smart merge**: Cross-checks EasyOCR and template results. Overrides low-confidence EasyOCR when templates disagree with higher confidence. Structural hole counting prevents B/C/G confusions.
-   - Common confusions are auto-corrected: 0→O, 1→I, 5→S.
+4. **Letter Recognition** (template-primary):
+   - **Templates**: Each cell is matched against the 26 game-font templates (normalized cross-correlation). Candidates are filtered by enclosed-hole count (e.g. B=2, A/D/O/P/R=1). Near-empty cells become `?`.
+   - **EasyOCR tiebreaker**: Runs only if some cell scores below `OCR_CONFIDENCE_THRESHOLD` (0.50). It reads the whole inverted board, and replaces a cell only when the template score is < 0.50 **and** EasyOCR is > 0.80. Clean boards skip it entirely, which saves ~3–4 s.
+   - OCR confusions are auto-corrected: 0→O, 1→I, 5→S, |/!→I, (/{→C.
    - Q is always treated as QU (standard Boggle rule).
 
-5. **Trie + DFS Solver**: The dictionary is loaded into a prefix tree at startup. DFS explores all paths from every cell (8-directional adjacency), using bitmask tracking to prevent cell revisits. Branches are pruned when no dictionary word starts with the current prefix. Results are sorted longest-first.
+5. **Trie + DFS Solver**: The dictionary is loaded into a prefix tree at startup (common-word subset by default). DFS explores all paths from every cell (8-directional adjacency), using bitmask tracking to prevent cell revisits. Branches are pruned when no dictionary word starts with the current prefix. Results are sorted longest-first, and each word's start cell is recorded.
 
-6. **Push Notification**: Words are sent to ntfy.sh as a background task (doesn't block the response). Shows max 5 words per length group in a compact comma-separated format, with counts per length. 4x4/5x5 boards include 3-letter words; 6x6 boards start from 4-letter words.
+6. **Push Notification**: Words are sent to ntfy.sh as a background task, so the response isn't blocked. Each length group shows up to `NOTIFY_WORDS_PER_GROUP` (default 20) words, ordered by their start cell (top-to-bottom, left-to-right), plus counts per length. 4x4/5x5 boards include 3-letter words; 6x6 boards start at 4 letters.
+
+## Performance (from 216 real requests in `debug/`)
+
+Template-primary pipeline (since 2026-05-24), 6x6 boards where EasyOCR was skipped:
+
+| Stage | Typical |
+|-------|---------|
+| decode | ~50 ms |
+| board_detect | ~60–90 ms |
+| recognize | ~110–300 ms |
+| solve | ~5–15 ms |
+| **total** | **~450–700 ms** |
+
+When the EasyOCR tiebreaker runs, `recognize` jumps to ~4–8 s. The old EasyOCR-primary pipeline had a median total of ~3.5 s.
+
+These numbers come from the previous PC. On the current machine (Ryzen 9 9950X3D2), a clean 6x6 solves in **~90 ms total**, and an EasyOCR full-board read takes ~300 ms on CPU.
 
 ## Running Tests
 
@@ -309,10 +357,11 @@ New-NetFirewallRule -DisplayName "Boggle Solver" -Direction Inbound -Protocol TC
 python -m pytest tests/ -v
 ```
 
-19 tests covering:
+37 tests covering:
 - Solver correctness, QU handling, no-revisit, sort order, performance
 - Board detection with synthetic grid images
 - OCR text cleaning, confusion mapping, template matching
+- Settings: type coercion, validation errors, trie rebuild triggers
 
 ## Project Structure
 
@@ -320,24 +369,30 @@ python -m pytest tests/ -v
 boggle/
   app/
     __init__.py
-    server.py              FastAPI app with lifespan hooks
-    settings.py            Dataclass config + env overrides
-    board_detect.py        Contour/cell-grouping/Hough detection + perspective warp
-    cell_extract.py        Cell cropping + CLAHE/Otsu preprocessing
-    recognition.py         Hybrid OCR: EasyOCR + template matching + smart merge
+    server.py              FastAPI app: solve, debug, live settings API + page
+    settings.py            Dataclass config + env overrides + editable-field registry
+    board_detect.py        Cell-grouping/contour/Hough detection + perspective warp
+    cell_extract.py        Cell cropping, CLAHE/Otsu, bbox-normalize
+    recognition.py         Template matching + EasyOCR tiebreaker
     solver.py              Trie + DFS solver with bitmask visited
     notifier.py            ntfy.sh async push notifications
     metrics.py             Per-stage timing utility
   scripts/
     calibration.py         CLI calibration + template capture tool
+    audit_recognition.py, replay_last.py, e2e_check.py, diagnose_*.py,
+    check_*.py, sample_confusion.py   Diagnostics over debug/ captures
   templates/
-    letters/               Letter template PNGs (populated by calibration)
+    letters/               26 game-font letter templates (A–Z, QU)
   tests/
     test_solver.py         Solver unit tests
     test_board_detect.py   Board detection tests
     test_recognition.py    OCR/recognition tests
+    test_settings.py       Settings + live-update tests
   dictionary.txt           TWL06 Scrabble word list (~137k words)
+  dictionary_common.txt    Common-word subset (~23k words, default)
   requirements.txt         Python dependencies
+  run.bat                  Start the server on port 10001
+  boggle-solver-plan.md    Original design plan (historical)
   CLAUDE.md                Developer guide for Claude Code
   README.md                This file
 ```

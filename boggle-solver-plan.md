@@ -1,3 +1,5 @@
+> **Historical document.** This is the original plan (fixed pixel coordinates + Tesseract). The shipped system uses OpenCV board detection, template-primary recognition with an EasyOCR tiebreaker, and the `app/` package layout. See `README.md` and `CLAUDE.md` for current behavior.
+
 # Boggle Solver System — Claude Code Plan
 
 ## Overview
