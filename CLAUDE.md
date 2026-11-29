@@ -46,13 +46,20 @@ debug/               Per-request artifacts (gitignored)
 run.bat              Starts the server on port 10001
 ```
 
+## Environment
+- Machine: A9950X3D2 (Ryzen 9 9950X3D2, RTX 5070 Ti). Moved here from DESKTOP-ASHOK on 2026-11-29.
+- Python: uv venv at `E:\venvs\boggle` on **Python 3.13**. The system Python is 3.15, and easyocr's scikit-image dependency has no 3.15 wheel yet. Never `pip install` into the global Python.
+- torch is the CUDA build (cu130) and sees the GPU, but EasyOCR stays `gpu=False`: on this CPU a full-board read takes ~300ms, versus ~660ms on the GPU.
+- `python` below means `E:\venvs\boggle\Scripts\python.exe`. Activate the venv first with `E:\venvs\boggle\Scripts\activate`.
+
 ## Commands
 ```bash
-# Install dependencies
-pip install -r requirements.txt
+# Create venv + install pinned dependencies (one-time)
+uv venv E:\venvs\boggle --python 3.13
+uv pip install --python E:\venvs\boggle\Scripts\python.exe -r requirements.txt
 
 # Run server (port 10001)
-uvicorn app.server:app --host 0.0.0.0 --port 10001     # or run.bat
+run.bat     # or: python -m uvicorn app.server:app --host 0.0.0.0 --port 10001
 
 # Run tests
 python -m pytest tests/ -v
@@ -83,7 +90,7 @@ curl -X POST -H "Content-Type: application/json" -d '{"NOTIFY_WORDS_PER_GROUP": 
 - **EasyOCR tiebreaker**: runs on the full inverted board only if some cell's template conf < `OCR_CONFIDENCE_THRESHOLD` (0.50). Overrides a cell only when template conf < 0.50 AND EasyOCR conf > 0.80. Skipping it saves ~3–4s per request.
 - **Structural R/P and C/G disambiguators** exist but are disabled (`use_structural_disambig=False`) because they were tuned for un-normalized cells.
 - **Solver**: bitmask visited (int bitset) + TrieNode walking for O(1) prefix checks; returns each word's start position.
-- **EasyOCR threading**: single-threaded batch, torch.set_num_threads(4).
+- **EasyOCR threading**: single-threaded batch, torch.set_num_threads(4), CPU mode (faster than GPU for this workload on the current machine).
 - **Notification**: background task; min length 3 for ≤5x5, 4 for 6x6; up to `NOTIFY_WORDS_PER_GROUP` words per length group, sorted top-to-bottom/left-to-right by start cell; word list also logged pipe-joined.
 - **Live settings**: `/api/settings` and the `/settings` mobile page edit a whitelisted set of fields in memory (not persisted). Changing `COMMON_WORDS_ONLY` or `MIN_WORD_LENGTH` rebuilds the trie.
 - **Request handling**: accepts multipart form upload and raw image body (iOS Shortcuts compatibility).
@@ -112,7 +119,8 @@ All `Settings` fields are overridable via environment variables. ★ = also edit
 - Settings tests cover type coercion, error handling, and trie rebuild triggers
 
 ## Common Issues
-- **EasyOCR first run**: downloads ~100MB model; cached afterwards.
+- **EasyOCR first run**: downloads ~100MB model to `~/.EasyOCR`; cached afterwards.
+- **Same-second requests**: debug files are named by second (`%Y%m%d_%H%M%S`), so two requests within one second overwrite each other's `result.json`.
 - **Windows firewall**: allow inbound TCP 10001 for iPhone access.
 - **Metrics source**: `debug/*_result.json` (always written) holds board, confidences, detection method, rejection reason, and stage timings for every request. Image-based scripts (audit_recognition, replay_last, diagnose_*) need `DEBUG=true` captures.
 - **422 not_a_board**: the screenshot wasn't a recognizable board (wrong screen, board mid-animation). Retake the screenshot.

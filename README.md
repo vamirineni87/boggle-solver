@@ -16,20 +16,22 @@ iPhone Screenshot
 
 ## Prerequisites
 
-- **Python 3.10+**
-- **pip** (included with Python)
+- **Python 3.13**: easyocr needs scikit-image, which has no Python 3.15 wheel yet
+- **[uv](https://docs.astral.sh/uv/)**: creates the venv and can download Python 3.13 itself
 
 No system-level OCR install needed — EasyOCR is pure Python.
 
 ## Installation
 
 ```bash
-# Clone / download the project
 cd boggle
 
-# Install dependencies
-pip install -r requirements.txt
+# Create a project venv on Python 3.13 and install pinned dependencies (CUDA torch build)
+uv venv E:\venvs\boggle --python 3.13
+uv pip install --python E:\venvs\boggle\Scripts\python.exe -r requirements.txt
 ```
+
+Run the commands below with the venv active (`E:\venvs\boggle\Scripts\activate`), or use `run.bat`, which calls the venv's Python directly.
 
 On the first run, EasyOCR will download its English model (~100 MB). This is cached for future use.
 
@@ -38,7 +40,9 @@ On the first run, EasyOCR will download its English model (~100 MB). This is cac
 ### 1. Start the server
 
 ```bash
-uvicorn app.server:app --host 0.0.0.0 --port 10001
+run.bat
+# or, with the venv active:
+python -m uvicorn app.server:app --host 0.0.0.0 --port 10001
 ```
 
 The server loads the dictionary (~137k words) and EasyOCR model at startup. This takes a few seconds.
@@ -344,6 +348,8 @@ Template-primary pipeline (since 2026-05-24), 6x6 boards where EasyOCR was skipp
 | **total** | **~450–700 ms** |
 
 When the EasyOCR tiebreaker runs, `recognize` jumps to ~4–8 s. The old EasyOCR-primary pipeline had a median total of ~3.5 s.
+
+These numbers come from the previous PC. On the current machine (Ryzen 9 9950X3D2), a clean 6x6 solves in **~90 ms total**, and an EasyOCR full-board read takes ~300 ms on CPU.
 
 ## Running Tests
 
